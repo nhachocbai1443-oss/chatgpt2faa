@@ -95,10 +95,16 @@ const App: React.FC = () => {
       }
 
       if (user) {
-        setAuth({
-          isAuthenticated: true,
-          currentUser: user,
-        });
+        // User thường đã tới giờ hết hạn thì không cho đăng nhập nữa, kể cả khi
+        // admin chưa mở trang quản trị để hệ thống tự xóa (xem purgeExpiredUsers).
+        if (!user.isAdmin && Storage.isUserExpired(user)) {
+          setError('Tài khoản này đã hết hạn. Contact administrator.');
+        } else {
+          setAuth({
+            isAuthenticated: true,
+            currentUser: user,
+          });
+        }
       } else {
         setError('User not found. Contact administrator.');
       }

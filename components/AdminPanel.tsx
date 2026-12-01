@@ -1,8 +1,44 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User } from '../types';
+import { User, DeletedUser } from '../types';
 import * as Storage from '../services/storage';
-import { UserPlus, Save, Trash2, Key, Search, Shield, ShieldPlus, LogOut, Download, Upload, RefreshCw, Database, AlertTriangle, QrCode, Copy, Link2 } from 'lucide-react';
+import { UserPlus, Save, Trash2, Key, Search, Shield, ShieldPlus, LogOut, Download, Upload, RefreshCw, Database, AlertTriangle, QrCode, Copy, Link2, Clock, History } from 'lucide-react';
 import jsQR from 'jsqr';
+
+// --- Hiển thị ngày giờ (giờ địa phương, dạng 24h) ---
+const formatDateTime = (ms: number | null | undefined): string => {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('vi-VN', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+};
+
+// Đổi epoch ms sang giá trị cho ô <input type="datetime-local"> (giờ địa phương)
+const toInputValue = (ms: number | null | undefined): string => {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+// Đổi giá trị ô datetime-local sang epoch ms (null khi để trống)
+const fromInputValue = (value: string): number | null => {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isNaN(ms) ? null : ms;
+};
+
+// Còn bao lâu thì hết hạn (VD: "còn 3 ngày", "còn 2 giờ", "đã hết hạn")
+const remainingText = (expiresAt: number | null | undefined, now: number): string => {
+  if (!expiresAt) return 'Không giới hạn';
+  const diff = expiresAt - now;
+  if (diff <= 0) return 'Đã hết hạn';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 60) return `Còn ${mins} phút`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Còn ${hours} giờ`;
+  return `Còn ${Math.floor(hours / 24)} ngày`;
+};
 
 interface AdminPanelProps {
   currentUser: User;
@@ -14,9 +50,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
   const [searchTerm, setSearchTerm] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newSecret, setNewSecret] = useState('');
+  const [newExpiresAt, setNewExpiresAt] = useState('');
   const [newSubAdminName, setNewSubAdminName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSecretValue, setEditSecretValue] = useState('');
+  const [editExpiresAt, setEditExpiresAt] = useState('');
+  const [deletedUsers, setDeletedUsers] = useState<DeletedUser[]>([]);
+  const [now, setNow] = useState(() => Date.now());
   const [msg, setMsg] = useState<{ type: 'success' | 'error', text: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -60,8 +100,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
     }
   };
 
+  // Tải danh sách user đã xóa của chính admin đang đăng nhập
+  const refreshDeletedUsers = async () => {
+    setDeletedUsers(await Storage.getDeletedUsers(me.id));
+  };
+
   useEffect(() => {
     refreshUsers();
+    refreshDeletedUsers();
+  }, []);
+
+  // --- TỰ ĐỘNG XÓA USER HẾT HẠN ---
+  // Web chạy trên GitHub Pages nên không có server chạy 24/7: việc xóa diễn ra
+  // lần đầu trang quản trị được mở sau giờ hết hạn, và cứ mỗi phút trong lúc
+  // trang đang mở (kể cả khi admin không bấm gì). User hết hạn thì dù chưa
+  // bị xóa cũng đã bị chặn đăng nhập ở App.tsx.
+  useEffect(() => {
+    const runPurge = async () => {
+      try {
+        const result = await Storage.purgeExpiredUsers(me.id);
+        if (result.deleted.length > 0) {
+          setMsg({
+            type: 'success',
+            text: `Đã tự động xóa ${result.deleted.length} user hết hạn: ${result.deleted.join(', ')}${result.historyMissed > 0 ? ' (chưa lưu được vào lịch sử — chạy file SQL tạo bảng deleted_users để lần sau lưu được)' : ''}`,
+          });
+          await refreshUsers();
+          await refreshDeletedUsers();
+        }
+      } catch {
+        /* bỏ qua, lần sau thử lại */
+      }
+    };
+    const first = window.setTimeout(runPurge, 2000);
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      void runPurge();
+    }, 60000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
   }, []);
 
   const refreshUsers = async () => {
@@ -93,13 +171,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
       setMsg({ type: 'error', text: 'Thiếu thông tin Username hoặc Secret' });
       return;
     }
+    const expiresAt = fromInputValue(newExpiresAt);
+    if (newExpiresAt && expiresAt === null) {
+      setMsg({ type: 'error', text: 'Ngày giờ hết hạn không hợp lệ' });
+      return;
+    }
+    if (expiresAt !== null && expiresAt <= Date.now()) {
+      setMsg({ type: 'error', text: 'Ngày giờ hết hạn phải ở tương lai' });
+      return;
+    }
 
     setIsLoading(true);
     try {
-      await Storage.createUser(newUsername, newSecret, me.id);
+      await Storage.createUser(newUsername, newSecret, me.id, expiresAt);
       setNewUsername('');
       setNewSecret('');
-      setMsg({ type: 'success', text: 'Đã thêm user mới' });
+      setNewExpiresAt('');
+      setMsg({ type: 'success', text: expiresAt ? 'Đã thêm user mới (sẽ tự xóa khi hết hạn)' : 'Đã thêm user mới' });
       await refreshUsers();
     } catch (error: any) {
       setMsg({ type: 'error', text: error.message || 'Lỗi khi tạo user' });
@@ -171,16 +259,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
   const startEditing = (user: User) => {
     setEditingId(user.id);
     setEditSecretValue(user.secret);
+    setEditExpiresAt(toInputValue(user.expiresAt));
   };
 
   const saveEdit = async (id: string) => {
     if (!editSecretValue.trim()) return;
+    const expiresAt = fromInputValue(editExpiresAt);
+    if (editExpiresAt && expiresAt === null) {
+      setMsg({ type: 'error', text: 'Ngày giờ hết hạn không hợp lệ' });
+      return;
+    }
+    if (expiresAt !== null && expiresAt <= Date.now()) {
+      setMsg({ type: 'error', text: 'Ngày giờ hết hạn phải ở tương lai (muốn xóa luôn thì dùng nút xóa)' });
+      return;
+    }
     setIsLoading(true);
     try {
       await Storage.updateUserSecret(id, editSecretValue);
+      await Storage.updateUserExpiry(id, expiresAt);
       setEditingId(null);
       setEditSecretValue('');
-      setMsg({ type: 'success', text: 'Đã cập nhật Secret' });
+      setEditExpiresAt('');
+      setMsg({ type: 'success', text: 'Đã cập nhật Secret và ngày giờ hết hạn' });
       await refreshUsers();
     } catch (error: any) {
        setMsg({ type: 'error', text: 'Lỗi sửa: ' + (error.message || 'Kiểm tra quyền Database') });
@@ -198,16 +298,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
     setIsLoading(true);
 
     try {
+      // Ghi vào lịch sử user đã xóa TRƯỚC khi xóa (xóa xong là hết dữ liệu để ghi)
+      await Storage.recordDeletedUser(userToDelete, 'manual', me.id);
       // Gọi hàm xóa (tự động xử lý Hard/Soft delete)
       await Storage.deleteUser(userToDelete.id);
 
       // Tải lại danh sách
       await refreshUsers();
+      await refreshDeletedUsers();
 
       setMsg({ type: 'success', text: 'Đã xóa user thành công' });
     } catch (error: any) {
       console.error("Delete failed", error);
       setMsg({ type: 'error', text: 'Lỗi xóa: ' + error.message });
+      setIsLoading(false);
+    }
+  };
+
+  // Dọn toàn bộ lịch sử user đã xóa của chính admin đang đăng nhập
+  const handleClearDeletedHistory = async () => {
+    if (deletedUsers.length === 0) return;
+    if (!window.confirm('Xóa toàn bộ lịch sử user đã xóa? (Chỉ xóa danh sách hiển thị, không ảnh hưởng user đang dùng)')) return;
+    setIsLoading(true);
+    try {
+      await Storage.clearDeletedUsers(me.id);
+      await refreshDeletedUsers();
+      setMsg({ type: 'success', text: 'Đã dọn lịch sử user đã xóa' });
+    } catch (error: any) {
+      setMsg({ type: 'error', text: 'Lỗi dọn lịch sử: ' + (error.message || 'Thử lại sau') });
+    } finally {
       setIsLoading(false);
     }
   };
@@ -430,6 +549,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
                     />
                   </div>
                 </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-400 block mb-1">Hết hạn lúc (không bắt buộc)</label>
+                  <input
+                    type="datetime-local"
+                    value={newExpiresAt}
+                    onChange={(e) => setNewExpiresAt(e.target.value)}
+                    disabled={isLoading}
+                    className="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-2 focus:border-indigo-500 outline-none text-white [color-scheme:dark]"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Tới giờ này user sẽ tự động bị xóa khỏi database (cả username lẫn key).
+                    Để trống là dùng vĩnh viễn như trước.
+                  </p>
+                </div>
                 <button type="submit" disabled={isLoading} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 rounded-lg transition-all shadow-lg shadow-indigo-500/20 flex justify-center items-center gap-2">
                   {isLoading ? 'Đang xử lý...' : 'Tạo User'}
                 </button>
@@ -549,20 +682,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
                           {user.username}
                         </h3>
                         <p className="text-[10px] text-slate-500 font-mono">{user.id.slice(0, 6)}...</p>
+                        <p className={`text-[11px] flex items-center gap-1 mt-0.5 ${user.expiresAt ? (user.expiresAt <= now ? 'text-rose-400' : 'text-amber-400') : 'text-slate-500'}`}>
+                          <Clock className="w-3 h-3 flex-shrink-0" />
+                          {user.expiresAt
+                            ? `Hết hạn: ${formatDateTime(user.expiresAt)} · ${remainingText(user.expiresAt, now)}`
+                            : 'Không giới hạn'}
+                        </p>
                       </div>
                     </div>
 
                     <div className="flex-1 md:px-4">
                       {editingId === user.id ? (
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={editSecretValue}
-                            onChange={(e) => setEditSecretValue(e.target.value)}
-                            className="flex-1 bg-slate-900 border border-indigo-500 rounded px-3 py-1 font-mono text-sm text-white"
-                          />
-                          <button onClick={() => saveEdit(user.id)} className="p-2 bg-emerald-500/20 text-emerald-400 rounded hover:bg-emerald-500/30"><Save className="w-4 h-4"/></button>
-                          <button onClick={() => setEditingId(null)} className="p-2 bg-slate-700 text-slate-400 rounded hover:bg-slate-600">✕</button>
+                        <div className="space-y-2">
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={editSecretValue}
+                              onChange={(e) => setEditSecretValue(e.target.value)}
+                              className="flex-1 bg-slate-900 border border-indigo-500 rounded px-3 py-1 font-mono text-sm text-white"
+                            />
+                            <button onClick={() => saveEdit(user.id)} className="p-2 bg-emerald-500/20 text-emerald-400 rounded hover:bg-emerald-500/30"><Save className="w-4 h-4"/></button>
+                            <button onClick={() => { setEditingId(null); setEditExpiresAt(''); }} className="p-2 bg-slate-700 text-slate-400 rounded hover:bg-slate-600">✕</button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
+                            <input
+                              type="datetime-local"
+                              value={editExpiresAt}
+                              onChange={(e) => setEditExpiresAt(e.target.value)}
+                              className="flex-1 bg-slate-900 border border-slate-600 rounded px-3 py-1 text-sm text-white [color-scheme:dark]"
+                              title="Ngày giờ hết hạn (để trống = dùng vĩnh viễn)"
+                            />
+                          </div>
                         </div>
                       ) : (
                         <div className="bg-slate-900/50 rounded px-3 py-2 font-mono text-sm text-slate-400 border border-slate-700/50 flex items-center gap-2 overflow-hidden">
@@ -599,6 +750,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
               )}
             </div>
           </div>
+        </div>
+
+        {/* Danh sách user đã xóa — chỉ admin đang đăng nhập thấy mục của mình */}
+        <div className="bg-slate-800 rounded-2xl p-6 shadow-lg border border-slate-700">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-1">
+            <h2 className="text-lg font-semibold flex items-center gap-2 text-white">
+              <History className="w-5 h-5 text-rose-400" /> User Đã Xóa
+              <span className="text-sm text-slate-500 font-normal">({deletedUsers.length})</span>
+            </h2>
+            {deletedUsers.length > 0 && (
+              <button
+                onClick={handleClearDeletedHistory}
+                disabled={isLoading}
+                className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg border border-slate-600 text-sm"
+              >
+                <Trash2 className="w-4 h-4" /> Dọn lịch sử
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-slate-400 mb-4">
+            Ghi lại user đã bị xóa (tự động khi hết hạn hoặc xóa tay): username, ngày giờ hết hạn
+            và ngày giờ xóa. Secret key không được lưu lại ở đây.
+          </p>
+          {deletedUsers.length === 0 ? (
+            <p className="text-center text-slate-500 text-sm italic py-4">Chưa có user nào bị xóa</p>
+          ) : (
+            <div className="space-y-2">
+              {deletedUsers.map(d => (
+                <div key={d.id} className="flex flex-col md:flex-row md:items-center justify-between gap-2 bg-slate-900/50 border border-slate-700/50 rounded-lg px-4 py-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full flex items-center justify-center font-bold bg-rose-500/20 text-rose-400 flex-shrink-0">
+                      {d.username.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-200 truncate">{d.username}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {d.reason === 'expired' ? 'Tự động xóa khi hết hạn' : 'Xóa tay'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-1 sm:gap-6 text-xs text-slate-400">
+                    <span className="flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-amber-400" />
+                      Hết hạn: {formatDateTime(d.expiresAt)}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <Trash2 className="w-3 h-3 text-rose-400" />
+                      Đã xóa: {formatDateTime(d.deletedAt)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

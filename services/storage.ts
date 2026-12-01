@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import { User } from '../types';
+import { User, DeletedUser } from '../types';
 import { ROOT_ADMIN_ID } from '../constants';
 
 // --- PHÂN QUYỀN ADMIN GỐC / ADMIN PHỤ + LINK CỔNG RIÊNG ---
@@ -210,7 +210,8 @@ const insertAccount = async (
   secret: string,
   isAdmin: boolean,
   createdBy: string,
-  portalSlug?: string
+  portalSlug?: string,
+  expiresAt?: number | null
 ): Promise<User> => {
   const newUser: User = {
     id: crypto.randomUUID(),
@@ -219,7 +220,8 @@ const insertAccount = async (
     isAdmin,
     createdAt: Date.now(),
     createdBy,
-    ...(portalSlug ? { portalSlug } : {})
+    ...(portalSlug ? { portalSlug } : {}),
+    ...(expiresAt ? { expiresAt } : {})
   };
 
   const { error } = await supabase.from('users').insert([newUser]);
@@ -228,10 +230,11 @@ const insertAccount = async (
   return newUser;
 };
 
-// Tạo user thường, thuộc quyền quản lý của admin đang đăng nhập (createdBy)
-export const createUser = async (username: string, secret: string, createdBy: string): Promise<User> => {
+// Tạo user thường, thuộc quyền quản lý của admin đang đăng nhập (createdBy).
+// expiresAt (epoch ms) không bắt buộc: có thì user tự xóa khi tới giờ, không có thì dùng vĩnh viễn.
+export const createUser = async (username: string, secret: string, createdBy: string, expiresAt?: number | null): Promise<User> => {
   await assertNameAvailableForUser(username, createdBy);
-  return insertAccount(username, secret, false, createdBy);
+  return insertAccount(username, secret, false, createdBy, undefined, expiresAt ?? null);
 };
 
 // Tạo admin phụ (chỉ admin gốc mới được gọi hàm này từ giao diện).
@@ -257,6 +260,106 @@ export const updateUserSecret = async (id: string, newSecret: string) => {
     .select();
 
   if (error) throw error;
+};
+
+// --- HẸN GIỜ HẾT HẠN + DANH SÁCH USER ĐÃ XÓA ---
+// Web này chạy trên GitHub Pages, không có server chạy 24/7 nên không có cron
+// thật ở phía server. Việc "tự động xóa" diễn ra lần đầu tiên trang quản trị
+// được mở sau giờ hết hạn (và cứ mỗi phút trong lúc trang đang mở): xem
+// purgeExpiredUsers() trong AdminPanel. User hết hạn cũng bị chặn đăng nhập
+// ngay ở App.tsx, kể cả khi admin chưa mở trang quản trị để xóa.
+
+export const isUserExpired = (user: User, now = Date.now()): boolean => {
+  return !!user.expiresAt && user.expiresAt <= now;
+};
+
+// Đổi / gỡ ngày giờ hết hạn của một user (null = dùng vĩnh viễn, không tự xóa).
+export const updateUserExpiry = async (id: string, expiresAt: number | null) => {
+  const { error } = await supabase
+    .from('users')
+    .update({ expiresAt })
+    .eq('id', id);
+  if (error) throw error;
+};
+
+// Ghi một dòng vào bảng deleted_users (lịch sử user đã xóa).
+// Chỉ lưu username + các mốc thời gian, KHÔNG lưu secret.
+// Trả về false khi bảng deleted_users chưa có (chưa chạy file SQL) —
+// khi đó user vẫn bị xóa ở bước sau, chỉ là không có dòng lịch sử.
+export const recordDeletedUser = async (
+  user: User,
+  reason: 'expired' | 'manual',
+  deletedBy: string
+): Promise<boolean> => {
+  try {
+    const row: DeletedUser = {
+      id: crypto.randomUUID(),
+      username: user.username,
+      expiresAt: user.expiresAt ?? null,
+      deletedAt: Date.now(),
+      reason,
+      deletedBy,
+      createdAt: user.createdAt ?? null,
+    };
+    const { error } = await supabase.from('deleted_users').insert([row]);
+    if (error) throw error;
+    return true;
+  } catch (error) {
+    console.warn('Không ghi được lịch sử user đã xóa (chưa chạy file SQL tạo bảng deleted_users?):', error);
+    return false;
+  }
+};
+
+// Danh sách user đã xóa của chính admin đang đăng nhập (mới nhất lên trước).
+// Bảng chưa có thì trả về [] chứ không làm hỏng trang.
+export const getDeletedUsers = async (deletedBy: string): Promise<DeletedUser[]> => {
+  try {
+    const { data, error } = await supabase
+      .from('deleted_users')
+      .select('*')
+      .eq('deletedBy', deletedBy)
+      .order('deletedAt', { ascending: false });
+    if (error) throw error;
+    return (data as DeletedUser[]) || [];
+  } catch (error) {
+    console.warn('Không đọc được danh sách user đã xóa:', error);
+    return [];
+  }
+};
+
+// Dọn toàn bộ lịch sử user đã xóa của admin đang đăng nhập.
+export const clearDeletedUsers = async (deletedBy: string) => {
+  const { error } = await supabase
+    .from('deleted_users')
+    .delete()
+    .eq('deletedBy', deletedBy);
+  if (error) throw error;
+};
+
+// Xóa các user thường của admin này đã tới giờ hết hạn.
+// Trả về { deleted, historyMissed }: số user đã xóa và số dòng lịch sử ghi hụt
+// (do chưa chạy file SQL tạo bảng deleted_users).
+export const purgeExpiredUsers = async (
+  ownerId: string
+): Promise<{ deleted: string[]; historyMissed: number }> => {
+  const now = Date.now();
+  const all = await getStoredUsers();
+  const expired = all.filter(
+    u => !u.isAdmin && ownerIdOf(u) === ownerId && isUserExpired(u, now)
+  );
+  const deleted: string[] = [];
+  let historyMissed = 0;
+  for (const user of expired) {
+    const recorded = await recordDeletedUser(user, 'expired', ownerId);
+    if (!recorded) historyMissed++;
+    try {
+      await deleteUser(user.id);
+      deleted.push(user.username);
+    } catch (error) {
+      console.error(`Không xóa được user hết hạn "${user.username}":`, error);
+    }
+  }
+  return { deleted, historyMissed };
 };
 
 export const deleteUser = async (id: string) => {

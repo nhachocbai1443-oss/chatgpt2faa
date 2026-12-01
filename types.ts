@@ -10,6 +10,21 @@ export interface User {
   // Mã ngẫu nhiên dùng làm link cổng riêng của admin (VD: /chatgpt2faa/x7k2p9mq4a),
   // thay cho việc để lộ username trên đường link. Chỉ tài khoản admin mới có.
   portalSlug?: string | null;
+  // Ngày giờ hết hạn (epoch ms). Hết hạn thì user tự động bị xóa khỏi database.
+  // null/không có = không hẹn giờ, dùng vĩnh viễn như trước.
+  expiresAt?: number | null;
+}
+
+// Một dòng trong danh sách user đã xóa (bảng deleted_users trên Supabase).
+// Chỉ lưu username + các mốc thời gian, KHÔNG lưu secret (secret đã bị xóa cùng user).
+export interface DeletedUser {
+  id: string;
+  username: string;
+  expiresAt: number | null;
+  deletedAt: number;
+  reason: 'expired' | 'manual';
+  deletedBy: string;
+  createdAt: number | null;
 }
 
 export interface AuthState {
