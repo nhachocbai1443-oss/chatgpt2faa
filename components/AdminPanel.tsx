@@ -3,6 +3,7 @@ import { User, DeletedUser } from '../types';
 import * as Storage from '../services/storage';
 import { UserPlus, Save, Trash2, Key, Search, Shield, ShieldPlus, LogOut, Download, Upload, RefreshCw, Database, AlertTriangle, QrCode, Copy, Link2, Clock, History } from 'lucide-react';
 import jsQR from 'jsqr';
+import { DateTimePicker } from './DateTimePicker';
 
 // --- Hiển thị ngày giờ (giờ địa phương, dạng 24h) ---
 const formatDateTime = (ms: number | null | undefined): string => {
@@ -551,14 +552,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-400 block mb-1">Hết hạn lúc (không bắt buộc)</label>
-                  <input
-                    type="datetime-local"
-                    value={newExpiresAt}
-                    onChange={(e) => setNewExpiresAt(e.target.value)}
-                    disabled={isLoading}
-                    className="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-2 focus:border-indigo-500 outline-none text-white [color-scheme:dark]"
-                  />
+                  <DateTimePicker value={newExpiresAt} onChange={setNewExpiresAt} disabled={isLoading} />
                   <p className="text-[11px] text-slate-500 mt-1">
+                    Bấm vào ô ngày để chọn trên lịch, bấm vào ô giờ để chọn giờ.
                     Tới giờ này user sẽ tự động bị xóa khỏi database (cả username lẫn key).
                     Để trống là dùng vĩnh viễn như trước.
                   </p>
@@ -704,16 +700,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
                             <button onClick={() => saveEdit(user.id)} className="p-2 bg-emerald-500/20 text-emerald-400 rounded hover:bg-emerald-500/30"><Save className="w-4 h-4"/></button>
                             <button onClick={() => { setEditingId(null); setEditExpiresAt(''); }} className="p-2 bg-slate-700 text-slate-400 rounded hover:bg-slate-600">✕</button>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
-                            <input
-                              type="datetime-local"
-                              value={editExpiresAt}
-                              onChange={(e) => setEditExpiresAt(e.target.value)}
-                              className="flex-1 bg-slate-900 border border-slate-600 rounded px-3 py-1 text-sm text-white [color-scheme:dark]"
-                              title="Ngày giờ hết hạn (để trống = dùng vĩnh viễn)"
-                            />
-                          </div>
+                          <DateTimePicker value={editExpiresAt} onChange={setEditExpiresAt} />
                         </div>
                       ) : (
                         <div className="bg-slate-900/50 rounded px-3 py-2 font-mono text-sm text-slate-400 border border-slate-700/50 flex items-center gap-2 overflow-hidden">
