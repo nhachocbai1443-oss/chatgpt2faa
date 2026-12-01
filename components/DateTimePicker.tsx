@@ -81,13 +81,13 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({ value, onChange,
   };
 
   const pickDate = (y: number, m: number, d: number) => {
-    onChange(toValue(y, m, d, parsed?.time || timeDraft || '23:59'));
+    onChange(toValue(y, m, d, parsed?.time || timeDraft || '09:00'));
     setOpen('none');
   };
 
   const pickPreset = (daysFromToday: number) => {
     const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysFromToday);
-    onChange(toValue(date.getFullYear(), date.getMonth(), date.getDate(), parsed?.time || timeDraft || '23:59'));
+    onChange(toValue(date.getFullYear(), date.getMonth(), date.getDate(), parsed?.time || timeDraft || '09:00'));
     setViewY(date.getFullYear());
     setViewM(date.getMonth());
     setOpen('none');
@@ -159,7 +159,7 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({ value, onChange,
               type="text"
               inputMode="numeric"
               value={timeDraft}
-              placeholder="23:59"
+              placeholder="09:00"
               disabled={disabled}
               onChange={(e) => setTimeDraft(e.target.value.replace(/[^\d:]/g, '').slice(0, 5))}
               onFocus={() => setOpen('time')}
