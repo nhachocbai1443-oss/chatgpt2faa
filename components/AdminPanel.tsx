@@ -555,6 +555,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onLogout })
                   <DateTimePicker value={newExpiresAt} onChange={setNewExpiresAt} disabled={isLoading} />
                   <p className="text-[11px] text-slate-500 mt-1">
                     Bấm vào ô ngày để chọn trên lịch, bấm vào ô giờ để chọn giờ.
+                    Chỉ chọn giờ mà không chọn ngày thì vẫn tính là không thời hạn.
                     Tới giờ này user sẽ tự động bị xóa khỏi database (cả username lẫn key).
                     Để trống là dùng vĩnh viễn như trước.
                   </p>

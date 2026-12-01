@@ -95,8 +95,12 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({ value, onChange,
 
   const pickTime = (time: string) => {
     setTimeDraft(time);
-    const base = parsed ?? { y: today.getFullYear(), m: today.getMonth(), d: today.getDate(), time: '' };
-    onChange(toValue(base.y, base.m, base.d, time));
+    // Chưa chọn ngày thì chỉ nhớ giờ đã chọn, chưa tính là hết hạn
+    if (!parsed) {
+      setOpen('none');
+      return;
+    }
+    onChange(toValue(parsed.y, parsed.m, parsed.d, time));
     setOpen('none');
   };
 
@@ -109,8 +113,9 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({ value, onChange,
       setTimeDraft(parsed?.time ?? '');
       return;
     }
-    const base = parsed ?? { y: today.getFullYear(), m: today.getMonth(), d: today.getDate(), time: '' };
-    onChange(toValue(base.y, base.m, base.d, timeDraft));
+    // Chưa chọn ngày thì chỉ giữ giờ đã gõ, không tự tạo hạn
+    if (!parsed) return;
+    onChange(toValue(parsed.y, parsed.m, parsed.d, timeDraft));
   };
 
   const moveMonth = (delta: number) => {
