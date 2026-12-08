@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User } from '../types';
+import * as Storage from '../services/storage';
 import { generateToken, syncTime, getSyncedTime } from '../services/totpService';
 import { LogOut, User as UserIcon, CheckCircle, RefreshCw, Clock, AlertTriangle, ArrowRightLeft } from 'lucide-react';
 
@@ -21,6 +22,29 @@ export const UserPanel: React.FC<UserPanelProps> = ({ user, onLogout }) => {
   const [prevCode, setPrevCode] = useState('------');
   const [nextCode, setNextCode] = useState('------');
 
+  // Hết hạn trong lúc đang mở web: true = dừng sinh mã, hiện màn hình hết hạn
+  const [expired, setExpired] = useState(false);
+
+  // Hỏi lại database xem user còn sống không (hết hạn/bị xóa thì dừng sinh mã).
+  // Chỉ tin kết quả chắc chắn: không kiểm tra được (mất mạng...) thì bỏ qua
+  // lần này, để lần sau kiểm tra lại — tránh đá nhầm user đang dùng bình thường.
+  const validateSession = async () => {
+    const fresh = await Storage.getUserById(user.id);
+    if (fresh === undefined) return;
+    if (!fresh || Storage.isUserExpired(fresh)) {
+      setExpired(true);
+    }
+  };
+
+  // Kiểm tra lúc mở trang + mỗi 60 giây trong lúc đang mở.
+  // (Mã 2FA sinh hoàn toàn ở máy khách nên không có bước này thì user hết hạn
+  // vẫn lấy mã được mãi — xem validateSession ở trên.)
+  useEffect(() => {
+    validateSession();
+    const timer = setInterval(() => { validateSession(); }, 60000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Tự động đồng bộ giờ chuẩn ngay khi vào trang
   useEffect(() => {
     handleSync();
@@ -35,6 +59,8 @@ export const UserPanel: React.FC<UserPanelProps> = ({ user, onLogout }) => {
   };
 
   const updateTick = () => {
+    // Đã hết hạn thì dừng sinh mã ngay (kể cả mã Trước/Sau)
+    if (expired) return;
     const now = getSyncedTime();
     const period = 30000; // 30s
 
@@ -60,13 +86,40 @@ export const UserPanel: React.FC<UserPanelProps> = ({ user, onLogout }) => {
     updateTick();
     const interval = setInterval(updateTick, 1000);
     return () => clearInterval(interval);
-  }, [user.secret, showWindow]);
+  }, [user.secret, showWindow, expired]);
 
   const copyCode = (code: string) => {
      if (code && code !== '------' && code !== 'ERROR') {
         navigator.clipboard.writeText(code);
      }
   };
+
+  // Hết hạn trong lúc đang mở web: dừng sinh mã, báo rõ lý do, về trang đăng nhập
+  if (expired) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4 relative overflow-hidden">
+        <div className="absolute top-[-20%] left-[-10%] w-[500px] h-[500px] bg-rose-500/10 rounded-full blur-[100px]" />
+        <div className="w-full max-w-md relative z-10">
+          <div className="bg-slate-800/50 backdrop-blur-lg border border-slate-700/50 p-8 rounded-3xl shadow-2xl text-center">
+            <div className="w-16 h-16 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-8 h-8 text-rose-400" />
+            </div>
+            <h1 className="text-2xl font-bold text-white mb-2">Tài khoản đã hết hạn</h1>
+            <p className="text-slate-400 text-sm mb-6">
+              Tài khoản <span className="text-slate-200 font-medium">{user.username}</span> đã tới giờ hết hạn
+              và không lấy mã được nữa. Liên hệ admin để được cấp lại quyền truy cập.
+            </p>
+            <button
+              onClick={onLogout}
+              className="inline-flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-bold px-6 py-3 rounded-xl shadow-lg shadow-indigo-500/25 transition-all"
+            >
+              <LogOut className="w-5 h-5" /> Về trang đăng nhập
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4 relative overflow-hidden">

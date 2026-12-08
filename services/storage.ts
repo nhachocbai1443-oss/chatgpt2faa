@@ -116,6 +116,27 @@ export const getStoredUsers = async (): Promise<User[]> => {
   }
 };
 
+// Lấy lại dòng user theo id để kiểm tra còn sống không.
+// Dùng cho UserPanel tự đăng xuất khi hết hạn/bị xóa trong lúc đang mở web.
+// Trả về: user | null (đã bị xóa) | undefined (không kiểm tra được, vd mất mạng).
+export const getUserById = async (id: string): Promise<User | null | undefined> => {
+  try {
+    const { data, error } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    const u = data as User;
+    if (u.username.startsWith('__TRASH__')) return null;
+    return u;
+  } catch (error) {
+    console.error("Error finding user by id:", error);
+    return undefined;
+  }
+};
+
 export const findUserByUsername = async (username: string): Promise<User | null> => {
   try {
     const rows = await listByUsername(username);
